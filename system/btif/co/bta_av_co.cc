@@ -55,6 +55,7 @@
 #include "stack/include/a2dp_constants.h"
 #include "stack/include/a2dp_ext.h"
 #include "stack/include/a2dp_hardware_codec_manager.h"
+#include "stack/include/a2dp_sbc.h"
 #include "stack/include/a2dp_vendor.h"
 #include "stack/include/avdt_api.h"
 #include "stack/include/bt_hdr.h"
@@ -97,13 +98,15 @@ void BtaAvCo::Init(const std::vector<btav_a2dp_codec_config_t>& codec_priorities
                    std::vector<btav_a2dp_codec_info_t>* supported_codecs) {
   log::debug("");
 
-  if (offload_enabled) {
-    if (offload_v2_supported) {
-      auto provider_info_opt = bluetooth::audio::a2dp::get_provider_info();
-      if (provider_info_opt.has_value()) {
-        HardwareCodecManager::GetInstance()->Initialize(provider_info_opt.value());
-      }
+  if (offload_enabled && offload_v2_supported) {
+    auto provider_info_opt = bluetooth::audio::a2dp::get_provider_info();
+    if (provider_info_opt.has_value()) {
+      HardwareCodecManager::GetInstance()->Initialize(provider_info_opt.value());
+    } else {
+      HardwareCodecManager::GetInstance()->Initialize({});
     }
+  } else {
+    HardwareCodecManager::GetInstance()->Initialize({});
   }
 
   std::lock_guard<std::recursive_mutex> lock(peer_cache_->codec_lock_);
@@ -783,7 +786,9 @@ void BtaAvCo::GetPeerEncoderParameters(const RawAddress& peer_address,
       min_mtu = p_peer->mtu;
     }
   }
-  p_peer_params->peer_mtu = min_mtu;
+  // Keep the shared encoder safe for receivers joining after playback starts.
+  p_peer_params->peer_mtu =
+          A2DP_IsSbcDualAudioEnabled() ? std::min(min_mtu, A2DP_SBC_DUAL_AUDIO_MTU) : min_mtu;
   p_peer_params->is_peer_edr = btif_av_is_peer_edr(peer_address, A2dpType::kSource);
   p_peer_params->peer_supports_3mbps = btif_av_peer_supports_3mbps(peer_address, A2dpType::kSource);
   log::debug("peer_address={} peer_mtu={} is_peer_edr={} peer_supports_3mbps={}", peer_address,

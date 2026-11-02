@@ -133,6 +133,8 @@ public class AvrcpTargetServiceTest extends BaseRealStorageManagerTest {
                 .getConnectionPolicy(any());
         doReturn(true).when(mUserManager).isUserUnlocked();
 
+        doReturn(30).when(mAudioManager).getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+
         AvrcpVolumeManager volumeManager =
                 new AvrcpVolumeManager(mAdapterService, mStorage, mNativeInterface);
         mService =
@@ -166,6 +168,28 @@ public class AvrcpTargetServiceTest extends BaseRealStorageManagerTest {
         InstrumentationRegistry.getInstrumentation()
                 .getUiAutomation()
                 .dropShellPermissionIdentity();
+    }
+
+    @Test
+    public void sendVolumeChanged_sharing_updatesBothDevices() {
+        BluetoothDevice second = Mockito.mock(BluetoothDevice.class);
+        doReturn(mMockDevice).when(mA2dpService).getActiveDevice();
+        doReturn(List.of(mMockDevice, second)).when(mA2dpService).getAudioSharingDevices();
+
+        mService.sendVolumeChanged(10);
+
+        verify(mNativeInterface).sendVolumeChanged(mMockDevice, 42);
+        verify(mNativeInterface).sendVolumeChanged(second, 42);
+    }
+
+    @Test
+    public void sendVolumeChanged_singleOutput_updatesActiveDevice() {
+        doReturn(mMockDevice).when(mA2dpService).getActiveDevice();
+        doReturn(List.of()).when(mA2dpService).getAudioSharingDevices();
+
+        mService.sendVolumeChanged(10);
+
+        verify(mNativeInterface).sendVolumeChanged(mMockDevice, 42);
     }
 
     @Test

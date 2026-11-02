@@ -47,6 +47,7 @@
 #include "audio_hal_interface/a2dp_encoding.h"
 #include "bta/include/bta_api.h"
 #include "bta/include/bta_av_api.h"
+#include "bta/include/bta_av_co.h"
 #include "btif/avrcp/avrcp_service.h"
 #include "btif/include/btif_a2dp.h"
 #include "btif/include/btif_a2dp_sink.h"
@@ -66,6 +67,7 @@
 #include "osi/include/alarm.h"
 #include "osi/include/allocator.h"
 #include "stack/include/a2dp_codec_api.h"
+#include "stack/include/a2dp_sbc.h"
 #include "stack/include/avdt_api.h"
 #include "stack/include/avrc_api.h"
 #include "stack/include/avrc_defs.h"
@@ -419,6 +421,8 @@ private:
   std::optional<btif_av_reconfig_req_t> reconfig_req_;
 };
 
+static void btif_av_source_dispatch_sm_event(const RawAddress& peer_address, tBTA_AV_EVT event);
+
 class BtifAvSource {
 public:
   // The PeerId is used as AppId for BTA_AvRegister() purpose
@@ -438,9 +442,11 @@ public:
             std::vector<btav_a2dp_codec_info_t>* supported_codecs,
             std::promise<BtStatus> complete_promise);
   void Cleanup();
+  bool ReconfigureAudioSharing(bool enabled, std::vector<btav_a2dp_codec_info_t>* codecs);
 
   btav_source_callbacks_t* Callbacks() { return callbacks_; }
   bool Enabled() const { return enabled_; }
+  bool A2dpOffloadEnabled() const { return a2dp_offload_enabled_; }
   BtifAvPeer* FindPeer(const RawAddress& peer_address);
   BtifAvPeer* FindPeerByHandle(tBTA_AV_HNDL bta_handle);
   BtifAvPeer* FindPeerByPeerId(uint8_t peer_id);
@@ -512,6 +518,13 @@ public:
       return false;
     }
     peer->SetSilence(silence);
+    if (A2DP_IsSbcDualAudioEnabled()) {
+      if (silence && peer->IsStreaming()) {
+        btif_av_source_dispatch_sm_event(peer_address, tBTA_AV_EVT::SUSPEND_STREAM_REQ);
+      } else if (!silence) {
+        StartSharingPeers();
+      }
+    }
     return true;
   }
 
@@ -610,6 +623,8 @@ public:
    * @param event SUSPEND or STOP event
    */
   void DispatchSuspendStreamEvent(tBTA_AV_EVT event);
+  bool CanShareWithActivePeer(const RawAddress& peer_address);
+  void StartSharingPeers();
 
   /**
    * Set peer reconfigure stream data.
@@ -656,7 +671,12 @@ private:
 
   btav_source_callbacks_t* callbacks_;
   bool enabled_;
+  bool a2dp_offload_enabled_ = false;
   int max_connected_peers_;
+  int normal_max_connected_peers_ = 1;
+  std::vector<btav_a2dp_codec_config_t> normal_codec_priorities_;
+  std::vector<btav_a2dp_codec_config_t> normal_offloading_preference_;
+  std::vector<RawAddress> normal_optional_codecs_disabled_devices_;
   std::map<RawAddress, BtifAvPeer*> peers_;
   std::set<RawAddress> silenced_peers_;
   RawAddress active_peer_;
@@ -812,7 +832,6 @@ static BtifAvSink btif_av_sink;
     btif_rc_handler(e, d);           \
   } break;
 
-static void btif_av_source_dispatch_sm_event(const RawAddress& peer_address, tBTA_AV_EVT event);
 static void btif_av_sink_dispatch_sm_event(const RawAddress& peer_address, tBTA_AV_EVT event);
 static void btif_av_handle_event(tAVDT_TSEP peer_sep, const RawAddress& peer_address,
                                  tBTA_AV_HNDL bta_handle, const BtifAvEvent& btif_av_event);
@@ -1205,6 +1224,9 @@ bool BtifAvPeer::IsConnected() const {
 
 BtifAvSource::~BtifAvSource() { CleanupAllPeers(); }
 
+// Read by AudioService: while set, A2DP is software encoded and not offloaded
+static constexpr char kSoftwareSharingProperty[] = "bluetooth.a2dp.software_sharing";
+
 void BtifAvSource::Init(btav_source_callbacks_t* callbacks, int max_connected_audio_devices,
                         const std::vector<btav_a2dp_codec_config_t>& codec_priorities,
                         const std::vector<btav_a2dp_codec_config_t>& offloading_preference,
@@ -1213,17 +1235,24 @@ void BtifAvSource::Init(btav_source_callbacks_t* callbacks, int max_connected_au
                         std::promise<BtStatus> complete_promise) {
   callbacks_ = callbacks;
   max_connected_peers_ = max_connected_audio_devices;
+  normal_max_connected_peers_ = max_connected_audio_devices;
+  normal_codec_priorities_ = codec_priorities;
+  normal_offloading_preference_ = offloading_preference;
+  normal_optional_codecs_disabled_devices_ = optional_codecs_disabled_devices;
   log::info("max_connected_audio_devices={}", max_connected_audio_devices);
 
   Cleanup();
   CleanupAllPeers();
 
-  auto a2dp_offload_enabled = GetInterfaceToProfiles()->config->isA2DPOffloadEnabled();
-  log::info("a2dp_offload_enabled={}", a2dp_offload_enabled);
+  a2dp_offload_enabled_ =
+          !A2DP_IsSbcDualAudioEnabled() && GetInterfaceToProfiles()->config->isA2DPOffloadEnabled();
+  log::info("a2dp_offload_enabled={}", a2dp_offload_enabled_);
+  osi_property_set(kSoftwareSharingProperty, A2DP_IsSbcDualAudioEnabled() ? "true" : "false");
 
   tBTM_BLE_VSC_CB vsc_cb = {};
   BTM_BleGetVendorCapabilities(&vsc_cb);
-  bool offload_v2_supported = vsc_cb.version_supported >= 0x0104 && vsc_cb.a2dp_offload_v2_support;
+  bool offload_v2_supported = !A2DP_IsSbcDualAudioEnabled() &&
+                              vsc_cb.version_supported >= 0x0104 && vsc_cb.a2dp_offload_v2_support;
   log::info("offload_v2_supported={}", offload_v2_supported);
 
   btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates =
@@ -1232,10 +1261,10 @@ void BtifAvSource::Init(btav_source_callbacks_t* callbacks, int max_connected_au
                   : BTAV_A2DP_CODEC_SAMPLE_RATE_NONE;
 
   bta_av_co_init(codec_priorities, supported_pcm_sample_rates,
-                 std::move(optional_codecs_disabled_devices), a2dp_offload_enabled,
+                 std::move(optional_codecs_disabled_devices), a2dp_offload_enabled_,
                  offload_v2_supported, supported_codecs);
 
-  if (!btif_a2dp_source_init(a2dp_offload_enabled, offload_v2_supported, offloading_preference)) {
+  if (!btif_a2dp_source_init(a2dp_offload_enabled_, offload_v2_supported, offloading_preference)) {
     complete_promise.set_value(BtifStatus(FAIL));
     return;
   }
@@ -1262,6 +1291,100 @@ void BtifAvSource::Cleanup() {
   CleanupAllPeers();
 
   callbacks_ = nullptr;
+}
+
+bool BtifAvSource::ReconfigureAudioSharing(bool enabled,
+                                           std::vector<btav_a2dp_codec_info_t>* codecs) {
+  std::lock_guard<std::recursive_mutex> lock(btifavsource_peers_lock_);
+  if (!Enabled() || !active_peer_.IsEmpty() || !btif_av_sink.ActivePeer().IsEmpty()) {
+    return false;
+  }
+  for (const auto& [address, peer] : peers_) {
+    if (peer->StateMachine().StateId() != BtifAvStateMachine::kStateIdle) {
+      return false;
+    }
+  }
+  // All media links are closed; keep the registered AVDTP endpoints and HFP intact.
+  btif_a2dp_source_cleanup();
+  A2DP_SetSbcDualAudioEnabled(enabled);
+  max_connected_peers_ = enabled ? 2 : normal_max_connected_peers_;
+  a2dp_offload_enabled_ = !enabled && GetInterfaceToProfiles()->config->isA2DPOffloadEnabled();
+  is_a2dp_offload_codec_extensibility_enabled_ =
+          !enabled &&
+          osi_property_get_bool("persist.vendor.qcom.bluetooth.a2dp_offload_codec_extensibility",
+                                false);
+  auto priorities = normal_codec_priorities_;
+  auto offloading = normal_offloading_preference_;
+  if (enabled) {
+    priorities.clear();
+    offloading.clear();
+    for (int i = BTAV_A2DP_CODEC_INDEX_SOURCE_MIN; i < BTAV_A2DP_CODEC_INDEX_SOURCE_EXT_MAX; ++i) {
+      btav_a2dp_codec_config_t config{};
+      config.codec_type = static_cast<btav_a2dp_codec_index_t>(i);
+      config.codec_priority = i == BTAV_A2DP_CODEC_INDEX_SOURCE_SBC
+                                      ? BTAV_A2DP_CODEC_PRIORITY_HIGHEST
+                                      : BTAV_A2DP_CODEC_PRIORITY_DISABLED;
+      priorities.push_back(config);
+    }
+  }
+  tBTM_BLE_VSC_CB capabilities{};
+  BTM_BleGetVendorCapabilities(&capabilities);
+  bluetooth::audio::a2dp::update_codec_offloading_capabilities(
+          offloading, !enabled && capabilities.version_supported >= 0x0104 &&
+                              capabilities.a2dp_offload_v2_support);
+  bta_av_co_aptx_ad_support(offloading);
+  bta_av_co_init(priorities, codecs);
+  bool initialized = btif_a2dp_source_init();
+  osi_property_set(kSoftwareSharingProperty, enabled && initialized ? "true" : "false");
+  return initialized;
+}
+
+bool BtifAvSource::CanShareWithActivePeer(const RawAddress& peer_address) {
+  if (!A2DP_IsSbcDualAudioEnabled() || A2dpOffloadEnabled() || active_peer_.IsEmpty()) {
+    return false;
+  }
+  auto* active_codec = bta_av_get_a2dp_peer_current_codec(active_peer_);
+  auto* peer_codec = bta_av_get_a2dp_peer_current_codec(peer_address);
+  if (active_codec == nullptr || peer_codec == nullptr ||
+      active_codec->codecIndex() != BTAV_A2DP_CODEC_INDEX_SOURCE_SBC ||
+      peer_codec->codecIndex() != BTAV_A2DP_CODEC_INDEX_SOURCE_SBC) {
+    return false;
+  }
+  tA2DP_ENCODER_INIT_PEER_PARAMS peer_params{};
+  bta_av_co_get_peer_params(peer_address, &peer_params);
+  if (peer_params.peer_mtu < A2DP_SBC_DUAL_AUDIO_MTU) {
+    return false;
+  }
+  const auto active_protection = bta_av_co_get_scmst_info(active_peer_);
+  const auto peer_protection = bta_av_co_get_scmst_info(peer_address);
+  if (active_protection.enable_status != peer_protection.enable_status) {
+    return false;
+  }
+  uint8_t active_config[AVDT_CODEC_SIZE]{};
+  uint8_t peer_config[AVDT_CODEC_SIZE]{};
+  return active_codec->copyOutOtaCodecConfig(active_config) &&
+         peer_codec->copyOutOtaCodecConfig(peer_config) &&
+         A2DP_CodecEqualsSbc(active_config, peer_config);
+}
+
+void BtifAvSource::StartSharingPeers() {
+  if (!A2DP_IsSbcDualAudioEnabled()) {
+    return;
+  }
+  std::lock_guard<std::recursive_mutex> lock(btifavsource_peers_lock_);
+  auto* active = FindPeer(active_peer_);
+  if (active == nullptr || !active->IsStreaming() ||
+      active->CheckFlags(BtifAvPeer::kFlagSuspending | BtifAvPeer::kFlagStopping)) {
+    return;
+  }
+  for (const auto& [address, peer] : peers_) {
+    if (address != active_peer_ && peer->IsSink() && peer->IsConnected() && !peer->IsStreaming() &&
+        !peer->IsInSilenceMode() &&
+        !peer->CheckFlags(BtifAvPeer::kFlagStarting | BtifAvPeer::kFlagPendingStart) &&
+        CanShareWithActivePeer(address)) {
+      btif_av_source_dispatch_sm_event(address, tBTA_AV_EVT::START_STREAM_REQ);
+    }
+  }
 }
 
 BtifAvPeer* BtifAvSource::FindPeer(const RawAddress& peer_address) {
@@ -2285,6 +2408,7 @@ bool BtifAvStateMachine::StateOpening::ProcessEvent(tBTA_AV_EVT event, void* p_d
 void BtifAvStateMachine::StateOpened::OnEnter() {
   log::info("state=Opened peer={}", peer_.PeerAddress());
 
+  const bool local_suspend_completed = peer_.CheckFlags(BtifAvPeer::kFlagSuspending);
   peer_.ClearFlags(BtifAvPeer::kFlagSuspending | BtifAvPeer::kFlagStarting |
                    BtifAvPeer::kFlagStopping | BtifAvPeer::kFlagPendingStart |
                    BtifAvPeer::kFlagPendingOffloadStart);
@@ -2299,6 +2423,12 @@ void BtifAvStateMachine::StateOpened::OnEnter() {
     if (!btif_av_sink.SetActivePeer(peer_.PeerAddress(), std::move(peer_ready_promise))) {
       log::error("Error setting {} as active Source peer", peer_.PeerAddress());
     }
+  }
+  // A slower peer can finish suspending after the active peer has already resumed.
+  if (peer_.IsSink() &&
+      (peer_.StateMachine().PreviousStateId() == BtifAvStateMachine::kStateOpening ||
+       local_suspend_completed)) {
+    btif_av_source.StartSharingPeers();
   }
 }
 
@@ -2374,7 +2504,8 @@ bool BtifAvStateMachine::StateOpened::ProcessEvent(tBTA_AV_EVT event, void* p_da
         if (!peer_.CheckFlags(BtifAvPeer::kFlagStarting | BtifAvPeer::kFlagRemoteSuspended)) {
           log::warn("Peer {} : trigger Suspend as remote initiated", peer_.PeerAddress());
           should_suspend = true;
-        } else if (!peer_.IsActivePeer()) {
+        } else if (!peer_.IsActivePeer() &&
+                   !btif_av_source.CanShareWithActivePeer(peer_.PeerAddress())) {
           log::warn("Peer {} : trigger Suspend as non-active", peer_.PeerAddress());
           should_suspend = true;
         }
@@ -2388,7 +2519,9 @@ bool BtifAvStateMachine::StateOpened::ProcessEvent(tBTA_AV_EVT event, void* p_da
         if (peer_.IsSink() && !should_suspend) {
           if (p_av->start.initiator) {
             log::error("Peer {} A2DP start request failed", peer_.PeerAddress());
-            bluetooth::audio::a2dp::ack_stream_started(bluetooth::audio::a2dp::Status::FAILURE);
+            if (peer_.IsActivePeer() || !A2DP_IsSbcDualAudioEnabled()) {
+              bluetooth::audio::a2dp::ack_stream_started(bluetooth::audio::a2dp::Status::FAILURE);
+            }
             peer_.ClearFlags(BtifAvPeer::kFlagStarting);
           }
         }
@@ -2412,8 +2545,12 @@ bool BtifAvStateMachine::StateOpened::ProcessEvent(tBTA_AV_EVT event, void* p_da
       }
 
       peer_.StateMachine().TransitionTo(BtifAvStateMachine::kStateStarted);
+      if (peer_.IsSink() && peer_.IsActivePeer()) {
+        btif_av_source.StartSharingPeers();
+      }
 
-      if (peer_.IsSink() && !should_suspend) {
+      if (peer_.IsSink() && !should_suspend &&
+          (peer_.IsActivePeer() || !A2DP_IsSbcDualAudioEnabled())) {
         if (btif_a2dp_source_is_hal_offloading()) {
           btif_av_stream_start_offload();
         } else {
@@ -2682,7 +2819,7 @@ bool BtifAvStateMachine::StateStarted::ProcessEvent(tBTA_AV_EVT event, void* p_d
     case tBTA_AV_EVT::START_STREAM_REQ:
       log::info("Peer {} : event={} flags={}", peer_.PeerAddress(), event, peer_.FlagsToString());
       // We were started remotely, just ACK back the local request
-      if (peer_.IsSink()) {
+      if (peer_.IsSink() && (peer_.IsActivePeer() || !A2DP_IsSbcDualAudioEnabled())) {
         auto status = bluetooth::audio::a2dp::Status::SUCCESS;
         if (!bluetooth::headset::IsCallIdle()) {
           log::error("peer {} call in progress, do not start A2DP stream", peer_.PeerAddress());
@@ -3987,6 +4124,42 @@ void btif_av_source_cleanup(void) {
 void btif_av_sink_cleanup(void) {
   log::info("");
   do_in_main_thread(base::BindOnce(&BtifAvSink::Cleanup, base::Unretained(&btif_av_sink)));
+}
+
+bool btif_av_source_reconfigure_audio_sharing(bool enabled,
+                                              std::vector<btav_a2dp_codec_info_t>* codecs) {
+  std::promise<bool> promise;
+  auto future = promise.get_future();
+  if (!do_in_main_thread(base::BindOnce(
+              [](bool mode, std::vector<btav_a2dp_codec_info_t>* result, std::promise<bool> done) {
+                done.set_value(btif_av_source.ReconfigureAudioSharing(mode, result));
+              },
+              enabled, codecs, std::move(promise)))) {
+    return false;
+  }
+  return future.wait_for(std::chrono::seconds(10)) == std::future_status::ready && future.get();
+}
+
+bool btif_av_source_is_sharing_compatible(const RawAddress& peer_address) {
+  std::promise<bool> promise;
+  auto future = promise.get_future();
+  if (!do_in_main_thread(base::BindOnce(
+              [](RawAddress address, std::promise<bool> done) {
+                done.set_value(btif_av_source.CanShareWithActivePeer(address));
+              },
+              peer_address, std::move(promise)))) {
+    return false;
+  }
+  return future.wait_for(std::chrono::seconds(2)) == std::future_status::ready && future.get();
+}
+
+bool btif_av_source_is_sharing_peer(const RawAddress& peer_address) {
+  if (!A2DP_IsSbcDualAudioEnabled()) {
+    return false;
+  }
+  const auto* peer = btif_av_source.FindPeer(peer_address);
+  return peer != nullptr && peer->IsConnected() && !peer->IsInSilenceMode() &&
+         btif_av_source.CanShareWithActivePeer(peer_address);
 }
 
 RawAddress btif_av_source_active_peer(void) { return btif_av_source.ActivePeer(); }
