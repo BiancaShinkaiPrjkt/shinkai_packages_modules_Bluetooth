@@ -164,10 +164,14 @@ void Device::VendorPacketHandler(uint8_t label, const std::shared_ptr<VendorPack
         }
 
         set_vol_cmd_in_progress_ = false;
+        std::optional<int8_t> pending = pending_volume_;
+        pending_volume_.reset();
 
         if (pkt->GetCType() == CType::REJECTED || pkt->GetCType() == CType::NOT_IMPLEMENTED) {
           log::warn("{}: SET_ABSOLUTE_VOLUME was rejected or not implemented", address_);
-          pending_volume_.reset();
+          if (pkt->GetCType() == CType::REJECTED && pending.has_value()) {
+            SetVolume(pending.value());
+          }
           return;
         }
         auto set_vol = Packet::Specialize<SetAbsoluteVolumeResponse>(pkt);
@@ -177,18 +181,15 @@ void Device::VendorPacketHandler(uint8_t label, const std::shared_ptr<VendorPack
                   volume_, vol);
         if (volume_ != vol) {
           volume_ = vol;
-          if (pending_volume_.has_value()) {
-            log::info(
-                    "Ignoring volume from packet. Sending new SET_ABSOLUTE_VOLUME command with "
-                    "pending volume: {}",
-                    pending_volume_.value());
-            SetVolume(pending_volume_.value());
-          } else if (volume_interface_ != nullptr) {
+          if (!pending.has_value() && volume_interface_ != nullptr) {
             // Use packet's volume
             volume_interface_->SetVolume(volume_);
           }
         }
-        pending_volume_.reset();
+        if (pending.has_value()) {
+          log::info("Set pending volume with {}", pending.value());
+          SetVolume(pending.value());
+        }
         break;
       }
       default:
@@ -620,7 +621,9 @@ void Device::HandleVolumeChanged(uint8_t label,
                                  const std::shared_ptr<RegisterNotificationResponse>& pkt) {
   log::verbose("interim={}", pkt->IsInterim());
 
-  pending_volume_.reset();
+  if (!set_vol_cmd_in_progress_) {
+    pending_volume_.reset();
+  }
 
   if (volume_interface_ == nullptr) {
     return;
@@ -696,23 +699,23 @@ void Device::HandleVolumeChanged(uint8_t label,
 void Device::SetVolume(int8_t volume) {
   // TODO (apanicke): Implement logic for Multi-AVRCP
   log::verbose("volume={}", (int)volume);
+  bool use_returned_volume_flag = com_android_bluetooth_flags_use_returned_absolute_volume();
+  if (use_returned_volume_flag && set_vol_cmd_in_progress_) {
+    log::verbose("There is already a volume command in progress");
+    pending_volume_ = std::make_optional(volume);
+    return;
+  }
+
   if (volume == volume_) {
     log::verbose("{}: Ignoring volume change same as current volume level", address_);
     return;
   }
 
-  volume_ = volume;
-
-  bool use_returned_volume_flag = com_android_bluetooth_flags_use_returned_absolute_volume();
-
   if (use_returned_volume_flag) {
-    if (set_vol_cmd_in_progress_) {
-      log::verbose("There is already a volume command in progress");
-      pending_volume_ = std::make_optional(volume);
-      return;
-    }
 
     set_vol_cmd_in_progress_ = true;
+  } else {
+    volume_ = volume;
   }
 
   auto request = SetAbsoluteVolumeRequestBuilder::MakeBuilder(volume);
