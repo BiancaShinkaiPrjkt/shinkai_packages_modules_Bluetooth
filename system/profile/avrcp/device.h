@@ -109,6 +109,11 @@ public:
   bool IsActive() const;
 
   /**
+   * Returns true if volume changes of this device apply to the system volume.
+   */
+  bool OwnsSystemVolume() const;
+
+  /**
    * Register the interfaces that the device uses to get information. If the
    * Volume Interface is null, then absolute volume is disabled.
    * TODO (apanicke): Add these to the constructor/factory so that each device
