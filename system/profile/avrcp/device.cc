@@ -104,6 +104,10 @@ bool Device::IsActive() const {
          a2dp_interface_->is_peer_in_audio_sharing(address_);
 }
 
+bool Device::OwnsSystemVolume() const {
+  return a2dp_interface_ == nullptr || address_ == a2dp_interface_->active_peer();
+}
+
 bool Device::IsInSilenceMode() const { return a2dp_interface_->is_peer_in_silence_mode(address_); }
 
 void Device::VendorPacketHandler(uint8_t label, const std::shared_ptr<VendorPacket>& pkt) {
@@ -181,9 +185,12 @@ void Device::VendorPacketHandler(uint8_t label, const std::shared_ptr<VendorPack
                   volume_, vol);
         if (volume_ != vol) {
           volume_ = vol;
-          if (!pending.has_value() && volume_interface_ != nullptr) {
-            // Use packet's volume
+          if (pending.has_value()) {
+            // Report the final volume instead.
+          } else if (volume_interface_ != nullptr && OwnsSystemVolume()) {
             volume_interface_->SetVolume(volume_);
+          } else if (volume_interface_ != nullptr) {
+            volume_interface_->DeviceVolumeChanged(address_, volume_);
           }
         }
         if (pending.has_value()) {
@@ -690,7 +697,12 @@ void Device::HandleVolumeChanged(uint8_t label,
     // REGISTER_NOTIFICATION packets is to prevent unnecessary updates to the app layer.
     log::verbose("Volume has changed from {} to {}", (uint32_t)volume_, (uint32_t)vol);
     volume_ = vol;
-    volume_interface_->SetVolume(volume_);
+    if (OwnsSystemVolume()) {
+      volume_interface_->SetVolume(volume_);
+    } else {
+      log::info("Keeping volume change local to sharing receiver {}", address_);
+      volume_interface_->DeviceVolumeChanged(address_, volume_);
+    }
   } else {
     log::verbose("ignore same volume {}", (uint32_t)volume_);
   }

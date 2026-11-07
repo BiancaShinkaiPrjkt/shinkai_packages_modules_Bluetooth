@@ -952,6 +952,12 @@ public class RemoteDevices {
                 removeDeviceProperties(Util.getAddressStringFromByte(address));
             }
             mAdapterService.notifyAclDisconnected(device, transport);
+            if (transport == TRANSPORT_BREDR) {
+                mAdapterService
+                        .getProfileManager()
+                        .getA2dp()
+                        .ifPresent(a2dp -> a2dp.onClassicAclDisconnected(device, hciReason));
+            }
             intent = new Intent(BluetoothDevice.ACTION_ACL_DISCONNECTED);
             intent.putExtra(BluetoothDevice.EXTRA_TRANSPORT, transport);
             // Reset battery level on complete disconnection

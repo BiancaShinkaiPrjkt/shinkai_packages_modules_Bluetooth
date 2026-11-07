@@ -119,6 +119,12 @@ class AvrcpNativeCallback(
         executeVoid { avrcpService.setVolume(volume) }
     }
 
+    fun deviceVolumeChanged(bdaddr: String, volume: Int) {
+        val device = getDevice(bdaddr)
+        Log.v(TAG, "deviceVolumeChanged: device=$device volume=$volume")
+        executeVoid { avrcpService.handleDeviceVolumeChanged(device, volume) }
+    }
+
     fun listPlayerSettingsRequest() {
         Log.v(TAG, "listPlayerSettingsRequest")
         executeVoid { avrcpService.listPlayerSettingsRequest() }

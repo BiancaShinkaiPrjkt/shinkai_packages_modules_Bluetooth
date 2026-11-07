@@ -375,6 +375,7 @@ public class AvrcpTargetService extends ProfileService {
             initLazyComponentsIfNeeded();
         }
         mVolumeManager.deviceConnected(device, absoluteVolume);
+        getAdapterService().getProfileManager().getA2dp().ifPresent(A2dpService::refreshAudioSharingState);
     }
 
     /** Informs {@link AvrcpVolumeManager} that a device is disconnected */
@@ -385,6 +386,7 @@ public class AvrcpTargetService extends ProfileService {
             cleanupLazyComponentsIfNeeded();
         }
         mVolumeManager.deviceDisconnected(device);
+        getAdapterService().getProfileManager().getA2dp().ifPresent(A2dpService::refreshAudioSharingState);
     }
 
     /**
@@ -442,6 +444,36 @@ public class AvrcpTargetService extends ProfileService {
         mNativeInterface.sendMediaUpdate(false, true, false);
     }
 
+    public void handleAudioSharingChanged(List<BluetoothDevice> devices) {
+        mVolumeManager.audioSharingChanged(devices);
+    }
+
+    public void setAudioSharingVolume(BluetoothDevice device, int volume) {
+        mVolumeManager.setSharingDeviceVolume(
+                device, volume, device.equals(getA2dpActiveDevice()));
+    }
+
+    public int getAudioSharingVolume(BluetoothDevice device) {
+        return mVolumeManager.getSharingDeviceVolume(device, device.equals(getA2dpActiveDevice()));
+    }
+
+    public boolean isAudioSharingAbsoluteVolume(BluetoothDevice device) {
+        return mVolumeManager.getAbsoluteVolumeSupported(device);
+    }
+
+    public int getAudioSharingMaxVolume() {
+        return mVolumeManager.getDeviceMaxVolume();
+    }
+
+    void handleDeviceVolumeChanged(BluetoothDevice device, int avrcpVolume) {
+        mVolumeManager.storeDeviceAvrcpVolume(device, avrcpVolume);
+        refreshAudioSharingState();
+    }
+
+    private void refreshAudioSharingState() {
+        getAdapterService().getProfileManager().getA2dp().ifPresent(A2dpService::refreshAudioSharingState);
+    }
+
     /** Informs {@link AvrcpVolumeManager} that a remote device requests a volume change */
     void setVolume(int avrcpVolume) {
         BluetoothDevice activeDevice = getA2dpActiveDevice();
@@ -451,6 +483,7 @@ public class AvrcpTargetService extends ProfileService {
         }
 
         mVolumeManager.setVolume(activeDevice, avrcpVolume);
+        refreshAudioSharingState();
     }
 
     /**
@@ -458,7 +491,7 @@ public class AvrcpTargetService extends ProfileService {
      *
      * <p>Does nothing if the device doesn't support absolute volume.
      *
-     * <p>Updates the active device, or both selected devices while sharing audio.
+     * <p>While sharing audio, only the active device follows the system volume.
      */
     public void sendVolumeChanged(int deviceVolume) {
         BluetoothDevice activeDevice = getA2dpActiveDevice();
@@ -467,15 +500,8 @@ public class AvrcpTargetService extends ProfileService {
             return;
         }
 
-        List<BluetoothDevice> sharedDevices = getAdapterService().getA2dpService()
-                .map(A2dpService::getAudioSharingDevices).orElse(List.of());
-        if (sharedDevices.isEmpty()) {
-            mVolumeManager.sendVolumeChanged(activeDevice, deviceVolume);
-        } else {
-            for (BluetoothDevice device : sharedDevices) {
-                mVolumeManager.sendVolumeChanged(device, deviceVolume);
-            }
-        }
+        mVolumeManager.sendVolumeChanged(activeDevice, deviceVolume);
+        refreshAudioSharingState();
     }
 
     /**

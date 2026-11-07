@@ -89,6 +89,7 @@ void volumeDeviceConnected(const RawAddress& address,
                            ::bluetooth::avrcp::VolumeInterface::VolumeChangedCb cb);
 void volumeDeviceDisconnected(const RawAddress& address);
 void setVolume(int8_t volume);
+void deviceVolumeChanged(const RawAddress& address, int8_t volume);
 
 using ListPlayerSettingsCb = PlayerSettingsInterface::ListPlayerSettingsCallback;
 void listPlayerSettings(ListPlayerSettingsCb cb);
@@ -211,6 +212,10 @@ public:
   void DeviceDisconnected(const RawAddress& bdaddr) override { volumeDeviceDisconnected(bdaddr); }
 
   void SetVolume(int8_t volume) override { setVolume(volume); }
+
+  void DeviceVolumeChanged(const RawAddress& bdaddr, int8_t volume) override {
+    deviceVolumeChanged(bdaddr, volume);
+  }
 };
 VolumeInterfaceImpl mVolumeInterface;
 
@@ -257,6 +262,7 @@ jmethodID method_volumeDeviceConnected;
 jmethodID method_volumeDeviceDisconnected;
 
 jmethodID method_setVolume;
+jmethodID method_deviceVolumeChanged;
 
 jmethodID method_listPlayerSettings;
 jmethodID method_listPlayerSettingValues;
@@ -1001,6 +1007,20 @@ void setVolume(int8_t volume) {
   sCallbackEnv->CallVoidMethod(mCallbacksObj, method_setVolume, volume);
 }
 
+void deviceVolumeChanged(const RawAddress& address, int8_t volume) {
+  log::debug("");
+  std::shared_lock<std::shared_timed_mutex> lock(callbacks_mutex);
+  CallbackEnv sCallbackEnv(__func__);
+  if (!sCallbackEnv.valid() || !mCallbacksObj) {
+    return;
+  }
+
+  jstring j_bdaddr = sCallbackEnv->NewStringUTF(address.ToString().c_str());
+  sCallbackEnv->CallVoidMethod(mCallbacksObj, method_deviceVolumeChanged, j_bdaddr,
+                               static_cast<jint>(volume));
+  sCallbackEnv->DeleteLocalRef(j_bdaddr);
+}
+
 void setBipClientStatusNative(JNIEnv* env, jobject /* object */, jstring address,
                               jboolean connected) {
   std::unique_lock<std::shared_timed_mutex> interface_lock(interface_mutex);
@@ -1226,6 +1246,7 @@ int register_com_android_bluetooth_avrcp_target(JNIEnv* env) {
           {"deviceConnected", "(Ljava/lang/String;Z)V", &method_volumeDeviceConnected},
           {"deviceDisconnected", "(Ljava/lang/String;)V", &method_volumeDeviceDisconnected},
           {"setVolume", "(I)V", &method_setVolume},
+          {"deviceVolumeChanged", "(Ljava/lang/String;I)V", &method_deviceVolumeChanged},
           {"listPlayerSettingsRequest", "()V", &method_listPlayerSettings},
           {"listPlayerSettingValuesRequest", "(B)V", &method_listPlayerSettingValues},
           {"getCurrentPlayerSettingValuesRequest", "([B)V", &method_getPlayerSettings},
