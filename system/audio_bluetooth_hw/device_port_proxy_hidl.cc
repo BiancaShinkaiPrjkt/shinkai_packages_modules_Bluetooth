@@ -294,10 +294,16 @@ void BluetoothAudioPortHidl::SessionChangedHandler() {
   }
   std::unique_lock<std::mutex> port_lock(cv_mutex_);
   BluetoothStreamState previous_state = state_;
+  bool session_ready = BluetoothAudioSessionControl_2_1::IsSessionReady(session_type_hidl_);
   LOG(INFO) << "session_changed_cb: session_type=" << toString(session_type_hidl_)
             << ", cookie=" << StringPrintf("%#hx", cookie_)
-            << ", previous_state=" << previous_state;
-  state_ = BluetoothStreamState::DISABLED;
+            << ", previous_state=" << previous_state
+            << ", session_ready=" << (session_ready ? "true" : "false");
+  // SessionChangedHandler is called for both endSession() and startSession().
+  // A codec/datapath reconfiguration can restart the session while the audio
+  // output is still active, and no A2dpSuspended=false parameter follows it.
+  // Leaving the port DISABLED makes out_resume() reject the new session forever.
+  state_ = session_ready ? BluetoothStreamState::STANDBY : BluetoothStreamState::DISABLED;
   port_lock.unlock();
   internal_cv_.notify_all();
 }
