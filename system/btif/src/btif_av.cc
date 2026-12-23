@@ -1331,7 +1331,7 @@ int BtifAvSource::ReconfigureAudioSharing(bool enabled,
     return kBtifAvSharingBusy;
   }
   if (!active_peer_.IsEmpty()) {
-    std::promise<bool> released;
+    std::promise<A2dpTransitionStatus> released;
     SetActivePeer(RawAddress::kEmpty, std::move(released));
   }
   A2DP_ResetSharingLimits();
@@ -1340,10 +1340,6 @@ int BtifAvSource::ReconfigureAudioSharing(bool enabled,
   A2DP_SetSbcDualAudioEnabled(enabled);
   max_connected_peers_ = enabled ? 2 : normal_max_connected_peers_;
   a2dp_offload_enabled_ = !enabled && GetInterfaceToProfiles()->config->isA2DPOffloadEnabled();
-  is_a2dp_offload_codec_extensibility_enabled_ =
-          !enabled &&
-          osi_property_get_bool("persist.vendor.qcom.bluetooth.a2dp_offload_codec_extensibility",
-                                false);
   auto priorities = normal_codec_priorities_;
   auto offloading = normal_offloading_preference_;
   if (enabled) {
@@ -1368,12 +1364,16 @@ int BtifAvSource::ReconfigureAudioSharing(bool enabled,
   }
   tBTM_BLE_VSC_CB capabilities{};
   BTM_BleGetVendorCapabilities(&capabilities);
-  bluetooth::audio::a2dp::update_codec_offloading_capabilities(
-          offloading, !enabled && capabilities.version_supported >= 0x0104 &&
-                              capabilities.a2dp_offload_v2_support);
-  bta_av_co_aptx_ad_support(offloading);
-  bta_av_co_init(priorities, codecs);
-  bool initialized = btif_a2dp_source_init();
+  bool offload_v2_supported = !enabled && capabilities.version_supported >= 0x0104 &&
+                              capabilities.a2dp_offload_v2_support;
+  btav_a2dp_codec_sample_rate_t supported_pcm_sample_rates =
+          com_android_bluetooth_flags_a2dp_get_supported_pcm_sample_rates()
+                  ? bluetooth::audio::a2dp::get_supported_pcm_sample_rates()
+                  : BTAV_A2DP_CODEC_SAMPLE_RATE_NONE;
+  bta_av_co_init(priorities, supported_pcm_sample_rates, normal_optional_codecs_disabled_devices_,
+                 a2dp_offload_enabled_, offload_v2_supported, codecs);
+  bool initialized =
+          btif_a2dp_source_init(a2dp_offload_enabled_, offload_v2_supported, offloading);
   osi_property_set(kSoftwareSharingProperty, enabled && initialized ? "true" : "false");
   return initialized ? kBtifAvSharingReconfigured : kBtifAvSharingFailed;
 }
