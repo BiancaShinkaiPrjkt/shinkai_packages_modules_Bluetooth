@@ -1588,7 +1588,7 @@ public class A2dpService extends ConnectableProfile {
     }
 
     private boolean usesLeAudioInDualMode(BluetoothDevice device) {
-        if (!Utils.isDualModeAudioEnabled()
+        if (!Util.isDualModeAudioEnabled()
                 || !Util.arrayContains(getAdapterService().getRemoteUuids(device),
                         BluetoothUuid.COORDINATED_SET)) {
             return false;
