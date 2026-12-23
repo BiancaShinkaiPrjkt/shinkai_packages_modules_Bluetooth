@@ -1294,7 +1294,7 @@ int BtifAvSource::ReconfigureAudioSharing(bool enabled,
     return kBtifAvSharingBusy;
   }
   if (!active_peer_.IsEmpty()) {
-    std::promise<bool> released;
+    std::promise<void> released;
     SetActivePeer(RawAddress::kEmpty, std::move(released));
   }
   A2DP_ResetSharingLimits();
@@ -1303,10 +1303,6 @@ int BtifAvSource::ReconfigureAudioSharing(bool enabled,
   A2DP_SetSbcDualAudioEnabled(enabled);
   max_connected_peers_ = enabled ? 2 : normal_max_connected_peers_;
   a2dp_offload_enabled_ = !enabled && GetInterfaceToProfiles()->config->isA2DPOffloadEnabled();
-  is_a2dp_offload_codec_extensibility_enabled_ =
-          !enabled &&
-          osi_property_get_bool("persist.vendor.qcom.bluetooth.a2dp_offload_codec_extensibility",
-                                false);
   auto priorities = normal_codec_priorities_;
   auto offloading = normal_offloading_preference_;
   if (enabled) {
@@ -1334,7 +1330,6 @@ int BtifAvSource::ReconfigureAudioSharing(bool enabled,
   bluetooth::audio::a2dp::update_codec_offloading_capabilities(
           offloading, !enabled && capabilities.version_supported >= 0x0104 &&
                               capabilities.a2dp_offload_v2_support);
-  bta_av_co_aptx_ad_support(offloading);
   bta_av_co_init(priorities, codecs);
   bool initialized = btif_a2dp_source_init();
   osi_property_set(kSoftwareSharingProperty, enabled && initialized ? "true" : "false");
