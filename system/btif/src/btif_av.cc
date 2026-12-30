@@ -1257,7 +1257,7 @@ void BtifAvSource::Init(btav_source_callbacks_t* callbacks, int max_connected_au
   a2dp_offload_enabled_ =
           !A2DP_IsSbcDualAudioEnabled() && GetInterfaceToProfiles()->config->isA2DPOffloadEnabled();
   log::info("a2dp_offload_enabled={}", a2dp_offload_enabled_);
-  osi_property_set(kSoftwareSharingProperty, A2DP_IsSbcDualAudioEnabled() ? "true" : "false");
+  bluetooth::os::SetSystemProperty(kSoftwareSharingProperty, A2DP_IsSbcDualAudioEnabled() ? "true" : "false");
   A2DP_ResetSharingLimits();
 
   tBTM_BLE_VSC_CB vsc_cb = {};
@@ -1374,7 +1374,7 @@ int BtifAvSource::ReconfigureAudioSharing(bool enabled,
                  a2dp_offload_enabled_, offload_v2_supported, codecs);
   bool initialized =
           btif_a2dp_source_init(a2dp_offload_enabled_, offload_v2_supported, offloading);
-  osi_property_set(kSoftwareSharingProperty, enabled && initialized ? "true" : "false");
+  bluetooth::os::SetSystemProperty(kSoftwareSharingProperty, enabled && initialized ? "true" : "false");
   return initialized ? kBtifAvSharingReconfigured : kBtifAvSharingFailed;
 }
 
