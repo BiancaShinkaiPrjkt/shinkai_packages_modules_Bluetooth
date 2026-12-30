@@ -327,6 +327,7 @@ public:
   bool Is3Mbps() const { return (edr_ & BTA_AV_EDR_3MBPS) != 0; }
 
   bool IsConnected() const;
+  bool IsStreaming() const { return StateMachine().StateId() == BtifAvStateMachine::kStateStarted; }
   bool IsInSilenceMode() const { return is_silenced_; }
 
   void SetSilence(bool silence) { is_silenced_ = silence; }
