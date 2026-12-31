@@ -231,7 +231,11 @@ public class A2dpService extends ConnectableProfile {
                     publishAudioSharingState(mSharingPending ? "connecting" :
                             (mSharingFailedDevices.isEmpty() ? "ready" : "failed"));
                 } else if (SHARING_REQUEST.equals(intent.getAction())) {
-                    handleAudioSharingRequest(intent.getStringArrayListExtra("devices"));
+                    if (intent.getBooleanExtra("stopSharing", false)) {
+                        stopAudioSharing();
+                    } else {
+                        handleAudioSharingRequest(intent.getStringArrayListExtra("devices"));
+                    }
                 } else if (SHARING_SET_VOLUME.equals(intent.getAction())) {
                     handleAudioSharingVolume(
                             intent.getStringExtra("device"), intent.getIntExtra("volume", -1));
@@ -1540,6 +1544,24 @@ public class A2dpService extends ConnectableProfile {
         mHandler.post(this::advanceAudioSharing);
     }
 
+    // Stopping the pair is different from explicitly transferring audio to the speaker.
+    @VisibleForTesting
+    void stopAudioSharing() {
+        if (mSharingClosed || !isAvailable()) {
+            return;
+        }
+        if (mSharingPending ? mSharingTargets.size() != 2 : !mSharingMode) {
+            // A stale picker must not disconnect an ordinary A2DP session or cancel a transfer.
+            publishAudioSharingState(mSharingPending ? "connecting" : "ready");
+            return;
+        }
+        BluetoothDevice keep = getActiveDevice();
+        if (keep == null && mSharingPending) {
+            keep = mSharingFallback;
+        }
+        handleAudioSharingRequest(keep == null ? List.of() : List.of(keep.getAddress()));
+    }
+
     @VisibleForTesting
     void handleAudioSharingRequest(List<String> addresses) {
         if (mSharingClosed || !isAvailable() || addresses == null) {
@@ -1582,6 +1604,13 @@ public class A2dpService extends ConnectableProfile {
                 mSharingFailedDevices = List.of(rejected);
             }
             publishAudioSharingState(mSharingPending ? "connecting" : "failed");
+            return;
+        }
+        if (devices.size() == 2 && mSharingTargets.size() == 2
+                && devices.containsAll(mSharingTargets)
+                && (mSharingPending || (mSharingMode && mSharedDevices.size() == 2
+                        && getActiveDevice() != null))) {
+            publishAudioSharingState(mSharingPending ? "connecting" : "ready");
             return;
         }
         beginAudioSharing(devices, false);
@@ -1900,12 +1929,13 @@ public class A2dpService extends ConnectableProfile {
                 || mSharingClosed) {
             return;
         }
-        Integer reason = mSharingAclReasons.remove(device);
+        // Both the ACL callback and the delayed check need the same reason.
+        Integer reason = mSharingAclReasons.get(device);
         if (reason != null && isOutOfRangeReason(reason)) {
             Log.i(TAG, "Audio sharing: " + device + " out of range, waiting for it to return");
             return;
         }
-        if (reason == null && getAdapterService().isConnected(device)
+        if (reason == null
                 && SystemClock.uptimeMillis() - mSharingLostSince < SHARING_LEAVE_REASON_MS) {
             return;
         }
@@ -1970,6 +2000,7 @@ public class A2dpService extends ConnectableProfile {
     }
 
     private void clearAudioSharingRejoin() {
+        mSharingAclReasons.clear();
         mSharingLostDevice = null;
         mSharingRejoinPages = 0;
         mHandler.removeCallbacks(mSharingRejoin);
@@ -2059,9 +2090,14 @@ public class A2dpService extends ConnectableProfile {
             BluetoothDevice active = getActiveDevice();
             state.put("active", active != null ? active.getAddress() : "");
             BluetoothCodecStatus activeCodec = active != null ? getCodecStatus(active) : null;
-            if (mSharingMode && activeCodec != null && activeCodec.getCodecConfig() != null) {
-                state.put("codec", activeCodec.getCodecConfig().getCodecType()
-                        == BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC ? "AAC" : "SBC");
+            if (mSharingMode && !mSharingPending && activeCodec != null
+                    && activeCodec.getCodecConfig() != null) {
+                int codec = activeCodec.getCodecConfig().getCodecType();
+                if (codec == BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC) {
+                    state.put("codec", "AAC");
+                } else if (codec == BluetoothCodecConfig.SOURCE_CODEC_TYPE_SBC) {
+                    state.put("codec", "SBC");
+                }
             }
             List<BluetoothDevice> sharing = getAudioSharingDevices();
             final var avrcpTarget = getAdapterService().getProfileManager().getAvrcpTarget();
@@ -2082,6 +2118,15 @@ public class A2dpService extends ConnectableProfile {
                     mSharingMode && getActiveDevice() != null ? mSharedDevices : List.of()));
             state.put("requested", audioSharingAddresses(mSharingTargets));
             state.put("failed", audioSharingAddresses(mSharingFailedDevices));
+            // Only the foreground Settings picker needs the session and selected receivers.
+            JSONObject picker = new JSONObject(state,
+                    new String[] {"status", "sharing", "codec", "devices", "requested"});
+            Intent settings = new Intent(SHARING_STATE).setPackage("com.android.settings")
+                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                    .putExtra("state", picker.toString());
+            sendBroadcastAsUser(settings, android.os.UserHandle.CURRENT,
+                    android.Manifest.permission.BLUETOOTH_PRIVILEGED);
+
             Intent update = new Intent(SHARING_STATE).setPackage("com.android.systemui");
             update.putExtra("state", state.toString());
             sendBroadcast(update, android.Manifest.permission.BLUETOOTH_PRIVILEGED);

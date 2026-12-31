@@ -219,6 +219,16 @@ public class A2dpServiceTest extends BaseRealStorageManagerTest {
     }
 
     @Test
+    public void staleStopSharingKeepsSingleReceiverConnected() {
+        connectDevice(mDevice);
+        mA2dpService.stopAudioSharing();
+        mLooper.dispatchAll();
+        assertThat(mA2dpService.getConnectionState(mDevice)).isEqualTo(STATE_CONNECTED);
+        verify(mMockNativeInterface, never()).disconnectA2dp(any());
+        verify(mMockNativeInterface, never()).reconfigureAudioSharing(anyBoolean());
+    }
+
+    @Test
     public void audioSharingRejectsMoreThanTwoDevicesWithoutChangingNativeState() {
         mA2dpService.handleAudioSharingRequest(List.of(
                 getTestDevice(1).getAddress(), getTestDevice(2).getAddress(),
