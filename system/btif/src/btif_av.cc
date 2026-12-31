@@ -1409,6 +1409,11 @@ int BtifAvSource::SharingCompatibility(const RawAddress& peer_address) {
     return kBtifAvSharingNotReady;
   }
   if (!A2DP_SharingFormatEquals(active_config, peer_config)) {
+    // Both receivers can select AAC but disagree on the stream format. Let the
+    // service negotiate SBC once, then validate the new configuration as usual.
+    if (active_codec->codecIndex() == BTAV_A2DP_CODEC_INDEX_SOURCE_AAC) {
+      return kBtifAvSharingCodecMismatch;
+    }
     return kBtifAvSharingIncompatible;
   }
   const auto active_protection = bta_av_co_get_scmst_info(active_peer_);
